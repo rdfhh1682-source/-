@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "MemberProfile": {
+      "title": "MemberProfile",
+      "description": "Public/directory scholarly member profile with role, approval status, privacy, quota, and customizable permissions (no email/PII).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the member" },
+        "username": { "type": "string", "description": "Unique Arabic or Latin display handle" },
+        "displayName": { "type": "string", "description": "Member full name" },
+        "specialty": { "type": "string", "description": "Scholarly field of expertise" },
+        "bio": { "type": "string", "description": "Short scholarly biography" },
+        "role": { "type": "string", "enum": ["GENERAL_ADMIN", "ADMIN", "SUPERVISOR", "DEBATER", "RESEARCHER", "READER"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "SUSPENDED"] },
+        "privacy": { "type": "string", "enum": ["PUBLIC", "MEMBERS_ONLY", "PRIVATE"] },
+        "directoryVisible": { "type": "boolean", "description": "Whether the member appears in member queries" },
+        "inviteCodeUsed": { "type": "string" },
+        "storageQuotaMb": { "type": "integer" },
+        "storageUsedMb": { "type": "integer" },
+        "canCreateSections": { "type": "boolean" },
+        "canEditNodes": { "type": "boolean" },
+        "canDeleteNodes": { "type": "boolean" },
+        "canReviewResearch": { "type": "boolean" },
+        "canManageLibrary": { "type": "boolean" },
+        "canUseAi": { "type": "boolean" },
+        "canManageUsers": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Client must write FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Client must write FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "displayName", "role", "status", "privacy", "directoryVisible", "createdAt", "updatedAt"]
+    },
+    "PrivateUserInfo": {
+      "title": "PrivateUserInfo",
+      "description": "Isolated PII document storing the member email address.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "createdAt", "updatedAt"]
+    },
+    "Invitation": {
+      "title": "Invitation",
+      "description": "Invite-only onboarding codes created by administrators.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "targetRole": { "type": "string", "enum": ["ADMIN", "SUPERVISOR", "DEBATER", "RESEARCHER", "READER"] },
+        "active": { "type": "boolean" },
+        "maxUses": { "type": "integer" },
+        "usedCount": { "type": "integer" },
+        "note": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "createdBy", "targetRole", "active", "maxUses", "usedCount", "createdAt", "updatedAt"]
+    },
+    "SectionNode": {
+      "title": "SectionNode",
+      "description": "Hierarchical unlimited-depth section or content node (الأقسام والخانات).",
+      "type": "object",
+      "properties": {
+        "parentId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "referencesText": { "type": "string" },
+        "nodeType": { "type": "string", "enum": ["SECTION", "NODE"] },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "RESTRICTED", "HIDDEN"] },
+        "sortOrder": { "type": "integer" },
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "softDeleted": { "type": "boolean" },
+        "deletedBy": { "type": "string" },
+        "attachmentLabels": { "type": "array" },
+        "versionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentId", "title", "nodeType", "visibility", "sortOrder", "authorId", "authorName", "softDeleted", "versionCount", "createdAt", "updatedAt"]
+    },
+    "RevisionEntry": {
+      "title": "RevisionEntry",
+      "description": "Immutable historical version snapshot for comparison and restore.",
+      "type": "object",
+      "properties": {
+        "parentDocId": { "type": "string" },
+        "authorId": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "RESTRICTED", "HIDDEN", "SHARED", "PRIVATE"] },
+        "versionNumber": { "type": "integer" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "referencesText": { "type": "string" },
+        "editorId": { "type": "string" },
+        "editorName": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["parentDocId", "authorId", "visibility", "versionNumber", "title", "content", "editorId", "editorName", "createdAt"]
+    },
+    "ResearchPaper": {
+      "title": "ResearchPaper",
+      "description": "Individual scholarly research paper or evidence notebook with review workflow and sharing.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "title": { "type": "string" },
+        "abstractText": { "type": "string" },
+        "body": { "type": "string" },
+        "referencesText": { "type": "string" },
+        "templateType": { "type": "string", "enum": ["ACADEMIC_PAPER", "EVIDENCE_NOTEBOOK", "BOOK_SUMMARY", "CRITICAL_STUDY", "EMPTY"] },
+        "category": { "type": "string" },
+        "status": { "type": "string", "enum": ["DRAFT", "PENDING_REVIEW", "PUBLISHED", "NEEDS_REVISION", "REJECTED"] },
+        "reviewNote": { "type": "string" },
+        "reviewedBy": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "SHARED", "PRIVATE"] },
+        "sharedWithUids": { "type": "array" },
+        "attachmentLabels": { "type": "array" },
+        "softDeleted": { "type": "boolean" },
+        "versionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "title", "body", "templateType", "category", "status", "visibility", "softDeleted", "versionCount", "createdAt", "updatedAt"]
+    },
+    "LibrarySource": {
+      "title": "LibrarySource",
+      "description": "Scientific library source (public or private) including books, research, narrations, and metadata.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "author": { "type": "string" },
+        "sourceType": { "type": "string", "enum": ["BOOK", "RESEARCH", "NARRATION", "ARTICLE", "DOCUMENT"] },
+        "category": { "type": "string" },
+        "volumeOrEdition": { "type": "string" },
+        "summary": { "type": "string" },
+        "fullTextExcerpt": { "type": "string" },
+        "publisher": { "type": "string" },
+        "year": { "type": "string" },
+        "addedBy": { "type": "string" },
+        "attachmentLabel": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["PUBLIC", "PRIVATE"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "author", "sourceType", "category", "addedBy", "visibility", "createdAt", "updatedAt"]
+    },
+    "PersonalNote": {
+      "title": "PersonalNote",
+      "description": "Private bookmark, favorite flag, or personal research note owned by a member.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["SECTION", "RESEARCH", "LIBRARY", "GENERAL"] },
+        "targetId": { "type": "string" },
+        "targetTitle": { "type": "string" },
+        "noteText": { "type": "string" },
+        "favorite": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetType", "targetId", "targetTitle", "favorite", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "User-scoped notification center entry.",
+      "type": "object",
+      "properties": {
+        "recipientUid": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "notifType": { "type": "string", "enum": ["RESEARCH_REVIEW", "INVITE", "SECTION_UPDATE", "SYSTEM", "MEMBERSHIP"] },
+        "readFlag": { "type": "boolean" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recipientUid", "title", "body", "notifType", "readFlag", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable activity and administrative audit record.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actionType": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorName", "actionType", "targetType", "summary", "createdAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global platform configuration controlled by General Admin.",
+      "type": "object",
+      "properties": {
+        "recycleBinDays": { "type": "integer" },
+        "defaultQuotaMb": { "type": "integer" },
+        "aiEnabled": { "type": "boolean" },
+        "aiInstructions": { "type": "string" },
+        "inviteRequired": { "type": "boolean" },
+        "lastBackupLabel": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["recycleBinDays", "defaultQuotaMb", "aiEnabled", "inviteRequired", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/member_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/MemberProfile" },
+      "description": "Member directory and RBAC permissions (no email/PII)"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/PrivateUserInfo" },
+      "description": "Split collection for private email/PII"
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/PersonalNote" },
+      "description": "Private member favorites, bookmarks, and notes"
+    },
+    "/users/{userId}/library/{sourceId}": {
+      "schema": { "$ref": "#/entities/LibrarySource" },
+      "description": "Member private library sources"
+    },
+    "/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/Invitation" },
+      "description": "Invite-only onboarding codes"
+    },
+    "/sections/{nodeId}": {
+      "schema": { "$ref": "#/entities/SectionNode" },
+      "description": "Unlimited hierarchical sections and nodes"
+    },
+    "/sections/{nodeId}/revisions/{revId}": {
+      "schema": { "$ref": "#/entities/RevisionEntry" },
+      "description": "Revision history snapshots for sections/nodes"
+    },
+    "/research_papers/{paperId}": {
+      "schema": { "$ref": "#/entities/ResearchPaper" },
+      "description": "Research papers and evidence notebooks"
+    },
+    "/research_papers/{paperId}/revisions/{revId}": {
+      "schema": { "$ref": "#/entities/RevisionEntry" },
+      "description": "Revision history snapshots for research papers"
+    },
+    "/library_sources/{sourceId}": {
+      "schema": { "$ref": "#/entities/LibrarySource" },
+      "description": "Public scientific library sources"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Per-user notifications center"
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Administrative and supervisor activity logs"
+    },
+    "/platform_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Global platform configuration settings"
+    }
+  }
+}

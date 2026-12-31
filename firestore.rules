@@ -1,0 +1,608 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Helper Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'rdfhh1682@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function profileExists(uid) {
+      return exists(/databases/$(database)/documents/member_profiles/$(uid));
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/member_profiles/$(request.auth.uid)).data;
+    }
+
+    function isApprovedMember() {
+      return isSignedIn() && (isBootstrapAdmin() || (profileExists(request.auth.uid) && myProfile().status == 'APPROVED'));
+    }
+
+    function isAdminRole() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (profileExists(request.auth.uid) && myProfile().status == 'APPROVED' &&
+          (myProfile().role == 'GENERAL_ADMIN' || myProfile().role == 'ADMIN'))
+      );
+    }
+
+    function isReviewerRole() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (profileExists(request.auth.uid) && myProfile().status == 'APPROVED' &&
+          (myProfile().role == 'GENERAL_ADMIN' || myProfile().role == 'ADMIN' || myProfile().role == 'SUPERVISOR' || myProfile().canReviewResearch == true))
+      );
+    }
+
+    function canManageSections() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (profileExists(request.auth.uid) && myProfile().status == 'APPROVED' &&
+          (myProfile().role == 'GENERAL_ADMIN' || myProfile().role == 'ADMIN' || myProfile().role == 'SUPERVISOR' || myProfile().canCreateSections == true || myProfile().canEditNodes == true))
+      );
+    }
+
+    function canDeleteSections() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (profileExists(request.auth.uid) && myProfile().status == 'APPROVED' &&
+          (myProfile().role == 'GENERAL_ADMIN' || myProfile().role == 'ADMIN' || myProfile().canDeleteNodes == true))
+      );
+    }
+
+    function canManagePublicLibrary() {
+      return isSignedIn() && (
+        isBootstrapAdmin() ||
+        (profileExists(request.auth.uid) && myProfile().status == 'APPROVED' &&
+          (myProfile().role == 'GENERAL_ADMIN' || myProfile().role == 'ADMIN' || myProfile().role == 'SUPERVISOR' || myProfile().canManageLibrary == true))
+      );
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // Validates atomic invite-code redemption and exact role/permission matching
+    function isValidInviteRedemption(data) {
+      let code = data.inviteCodeUsed;
+      let invPath = /databases/$(database)/documents/invitations/$(code);
+      let inv = get(invPath).data;
+      let invAfter = getAfter(invPath).data;
+      let isAdminTarget = inv.targetRole == 'ADMIN';
+      let isSupervisorTarget = inv.targetRole == 'SUPERVISOR';
+      return code is string
+        && isValidId(code)
+        && exists(invPath)
+        && inv.active == true
+        && inv.usedCount < inv.maxUses
+        && invAfter.usedCount == inv.usedCount + 1
+        && data.role == inv.targetRole
+        && data.status == 'APPROVED'
+        && data.canCreateSections == (isAdminTarget || isSupervisorTarget)
+        && data.canEditNodes == (isAdminTarget || isSupervisorTarget)
+        && data.canDeleteNodes == isAdminTarget
+        && data.canReviewResearch == (isAdminTarget || isSupervisorTarget)
+        && data.canManageLibrary == (isAdminTarget || isSupervisorTarget)
+        && data.canManageUsers == isAdminTarget;
+    }
+
+    // --- Validation Helpers ---
+    function isValidMemberProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && (!('username' in data) || (data.username is string && data.username.size() <= 60))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('specialty' in data) || (data.specialty is string && data.specialty.size() <= 120))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 1000))
+        && data.role in ['GENERAL_ADMIN', 'ADMIN', 'SUPERVISOR', 'DEBATER', 'RESEARCHER', 'READER']
+        && data.status in ['PENDING', 'APPROVED', 'SUSPENDED']
+        && data.privacy in ['PUBLIC', 'MEMBERS_ONLY', 'PRIVATE']
+        && data.directoryVisible is bool
+        && (!('inviteCodeUsed' in data) || (data.inviteCodeUsed is string && data.inviteCodeUsed.size() <= 64))
+        && (!('storageQuotaMb' in data) || (data.storageQuotaMb is int && data.storageQuotaMb >= 0 && data.storageQuotaMb <= 100000))
+        && (!('storageUsedMb' in data) || (data.storageUsedMb is int && data.storageUsedMb >= 0 && data.storageUsedMb <= 100000))
+        && (!('canCreateSections' in data) || data.canCreateSections is bool)
+        && (!('canEditNodes' in data) || data.canEditNodes is bool)
+        && (!('canDeleteNodes' in data) || data.canDeleteNodes is bool)
+        && (!('canReviewResearch' in data) || data.canReviewResearch is bool)
+        && (!('canManageLibrary' in data) || data.canManageLibrary is bool)
+        && (!('canUseAi' in data) || data.canUseAi is bool)
+        && (!('canManageUsers' in data) || data.canManageUsers is bool)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPrivateUserInfo(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidInvitation(data) {
+      return data.code is string && data.code.size() >= 4 && data.code.size() <= 64
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.targetRole in ['ADMIN', 'SUPERVISOR', 'DEBATER', 'RESEARCHER', 'READER']
+        && data.active is bool
+        && data.maxUses is int && data.maxUses >= 1 && data.maxUses <= 1000
+        && data.usedCount is int && data.usedCount >= 0 && data.usedCount <= data.maxUses
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSectionNode(data) {
+      return data.parentId is string && data.parentId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('content' in data) || (data.content is string && data.content.size() <= 80000))
+        && (!('referencesText' in data) || (data.referencesText is string && data.referencesText.size() <= 20000))
+        && data.nodeType in ['SECTION', 'NODE']
+        && data.visibility in ['PUBLIC', 'RESTRICTED', 'HIDDEN']
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.softDeleted is bool
+        && (!('deletedBy' in data) || (data.deletedBy is string && data.deletedBy.size() <= 128))
+        && (!('attachmentLabels' in data) || (data.attachmentLabels is list && data.attachmentLabels.size() <= 20 && (data.attachmentLabels.size() == 0 || data.attachmentLabels[0] is string)))
+        && data.versionCount is int && data.versionCount >= 1 && data.versionCount <= 10000
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRevision(data) {
+      return data.parentDocId is string && data.parentDocId.size() >= 1 && data.parentDocId.size() <= 128
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && data.visibility in ['PUBLIC', 'RESTRICTED', 'HIDDEN', 'SHARED', 'PRIVATE']
+        && data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.content is string && data.content.size() <= 80000
+        && (!('referencesText' in data) || (data.referencesText is string && data.referencesText.size() <= 20000))
+        && data.editorId is string && data.editorId.size() >= 1 && data.editorId.size() <= 128
+        && data.editorName is string && data.editorName.size() >= 1 && data.editorName.size() <= 100
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 300))
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidResearchPaper(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 220
+        && (!('abstractText' in data) || (data.abstractText is string && data.abstractText.size() <= 4000))
+        && data.body is string && data.body.size() <= 80000
+        && (!('referencesText' in data) || (data.referencesText is string && data.referencesText.size() <= 20000))
+        && data.templateType in ['ACADEMIC_PAPER', 'EVIDENCE_NOTEBOOK', 'BOOK_SUMMARY', 'CRITICAL_STUDY', 'EMPTY']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.status in ['DRAFT', 'PENDING_REVIEW', 'PUBLISHED', 'NEEDS_REVISION', 'REJECTED']
+        && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 1000))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && data.visibility in ['PUBLIC', 'SHARED', 'PRIVATE']
+        && (!('sharedWithUids' in data) || (data.sharedWithUids is list && data.sharedWithUids.size() <= 50 && (data.sharedWithUids.size() == 0 || data.sharedWithUids[0] is string)))
+        && (!('attachmentLabels' in data) || (data.attachmentLabels is list && data.attachmentLabels.size() <= 20 && (data.attachmentLabels.size() == 0 || data.attachmentLabels[0] is string)))
+        && data.softDeleted is bool
+        && data.versionCount is int && data.versionCount >= 1 && data.versionCount <= 10000
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLibrarySource(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 220
+        && data.author is string && data.author.size() >= 1 && data.author.size() <= 140
+        && data.sourceType in ['BOOK', 'RESEARCH', 'NARRATION', 'ARTICLE', 'DOCUMENT']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('volumeOrEdition' in data) || (data.volumeOrEdition is string && data.volumeOrEdition.size() <= 100))
+        && (!('summary' in data) || (data.summary is string && data.summary.size() <= 4000))
+        && (!('fullTextExcerpt' in data) || (data.fullTextExcerpt is string && data.fullTextExcerpt.size() <= 40000))
+        && (!('publisher' in data) || (data.publisher is string && data.publisher.size() <= 120))
+        && (!('year' in data) || (data.year is string && data.year.size() <= 20))
+        && data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 128
+        && (!('attachmentLabel' in data) || (data.attachmentLabel is string && data.attachmentLabel.size() <= 200))
+        && data.visibility in ['PUBLIC', 'PRIVATE']
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPersonalNote(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
+        && data.targetType in ['SECTION', 'RESEARCH', 'LIBRARY', 'GENERAL']
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.targetTitle is string && data.targetTitle.size() >= 1 && data.targetTitle.size() <= 220
+        && (!('noteText' in data) || (data.noteText is string && data.noteText.size() <= 10000))
+        && data.favorite is bool
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidNotification(data) {
+      return data.recipientUid is string && data.recipientUid.size() >= 1 && data.recipientUid.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 1000
+        && data.notifType in ['RESEARCH_REVIEW', 'INVITE', 'SECTION_UPDATE', 'SYSTEM', 'MEMBERSHIP']
+        && data.readFlag is bool
+        && (!('targetType' in data) || (data.targetType is string && data.targetType.size() <= 60))
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 100
+        && data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 80
+        && data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 80
+        && (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128))
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.recycleBinDays is int && data.recycleBinDays >= 1 && data.recycleBinDays <= 365
+        && data.defaultQuotaMb is int && data.defaultQuotaMb >= 50 && data.defaultQuotaMb <= 50000
+        && data.aiEnabled is bool
+        && (!('aiInstructions' in data) || (data.aiInstructions is string && data.aiInstructions.size() <= 2000))
+        && data.inviteRequired is bool
+        && (!('lastBackupLabel' in data) || (data.lastBackupLabel is string && data.lastBackupLabel.size() <= 120))
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    // --- 1. Member Profiles (No PII) ---
+    match /member_profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        request.auth.uid == userId ||
+        isAdminRole() ||
+        (isApprovedMember() && existing().privacy != 'PRIVATE')
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapAdmin() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.directoryVisible == true
+      );
+
+      allow create: if isSignedIn() && isValidId(userId)
+        && request.auth.uid == userId
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'displayName', 'role', 'status', 'privacy', 'directoryVisible', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly([
+          'userId', 'username', 'displayName', 'specialty', 'bio', 'role', 'status', 'privacy',
+          'directoryVisible', 'inviteCodeUsed', 'storageQuotaMb', 'storageUsedMb',
+          'canCreateSections', 'canEditNodes', 'canDeleteNodes', 'canReviewResearch',
+          'canManageLibrary', 'canUseAi', 'canManageUsers', 'createdAt', 'updatedAt'
+        ])
+        && isValidMemberProfile(incoming())
+        && (
+          isBootstrapAdmin() ||
+          // Instant role-verified activation via admin-issued invite code (atomic WriteBatch)
+          isValidInviteRedemption(incoming()) ||
+          // Fallback pending reader request when no invite code is entered
+          (incoming().role == 'READER'
+            && incoming().status == 'PENDING'
+            && (!('canCreateSections' in incoming()) || incoming().canCreateSections == false)
+            && (!('canEditNodes' in incoming()) || incoming().canEditNodes == false)
+            && (!('canDeleteNodes' in incoming()) || incoming().canDeleteNodes == false)
+            && (!('canReviewResearch' in incoming()) || incoming().canReviewResearch == false)
+            && (!('canManageLibrary' in incoming()) || incoming().canManageLibrary == false)
+            && (!('canManageUsers' in incoming()) || incoming().canManageUsers == false))
+        );
+
+      allow update: if isSignedIn() && isValidId(userId)
+        && isValidMemberProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Admin role & permission management
+          isAdminRole() ||
+          // Pending member redeeming an admin-issued invite code atomically
+          (request.auth.uid == userId
+            && existing().status == 'PENDING'
+            && isValidInviteRedemption(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'role', 'status', 'inviteCodeUsed', 'canCreateSections', 'canEditNodes',
+              'canDeleteNodes', 'canReviewResearch', 'canManageLibrary', 'canUseAi',
+              'canManageUsers', 'updatedAt'
+            ])) ||
+          // Owner self-profile edit (cannot escalate role, status, quota, or permissions)
+          (request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'specialty', 'bio', 'privacy', 'directoryVisible',
+              'storageUsedMb', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isAdminRole() && isValidId(userId);
+    }
+
+    // --- 2. Split Private User Info (PII) ---
+    match /users/{userId}/private/{docId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdminRole());
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(docId)
+        && request.auth.uid == userId
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'email', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'email', 'createdAt', 'updatedAt'])
+        && isValidPrivateUserInfo(incoming());
+      allow update: if isSignedIn() && isValidId(userId) && isValidId(docId)
+        && isValidPrivateUserInfo(incoming())
+        && request.auth.uid == userId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(docId) && (request.auth.uid == userId || isAdminRole());
+    }
+
+    // --- 3. Personal Notes, Bookmarks & Favorites ---
+    match /users/{userId}/notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(noteId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(noteId)
+        && request.auth.uid == userId
+        && incoming().userId == request.auth.uid
+        && incoming().keys().hasAll(['userId', 'targetType', 'targetId', 'targetTitle', 'favorite', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['userId', 'targetType', 'targetId', 'targetTitle', 'noteText', 'favorite', 'createdAt', 'updatedAt'])
+        && isValidPersonalNote(incoming());
+      allow update: if isSignedIn() && isValidId(userId) && isValidId(noteId)
+        && isValidPersonalNote(incoming())
+        && request.auth.uid == userId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['targetTitle', 'noteText', 'favorite', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(noteId) && request.auth.uid == userId;
+    }
+
+    // --- 4. Personal Private Library ---
+    match /users/{userId}/library/{sourceId} {
+      allow get: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && request.auth.uid == userId;
+      allow list: if isSignedIn() && request.auth.uid == userId;
+      allow create: if isSignedIn() && isValidId(userId) && isValidId(sourceId)
+        && request.auth.uid == userId
+        && incoming().addedBy == request.auth.uid
+        && incoming().visibility == 'PRIVATE'
+        && incoming().keys().hasAll(['title', 'author', 'sourceType', 'category', 'addedBy', 'visibility', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['title', 'author', 'sourceType', 'category', 'volumeOrEdition', 'summary', 'fullTextExcerpt', 'publisher', 'year', 'addedBy', 'attachmentLabel', 'visibility', 'createdAt', 'updatedAt'])
+        && isValidLibrarySource(incoming());
+      allow update: if isSignedIn() && isValidId(userId) && isValidId(sourceId)
+        && isValidLibrarySource(incoming())
+        && request.auth.uid == userId
+        && incoming().addedBy == existing().addedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'sourceType', 'category', 'volumeOrEdition', 'summary', 'fullTextExcerpt', 'publisher', 'year', 'attachmentLabel', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(userId) && isValidId(sourceId) && request.auth.uid == userId;
+    }
+
+    // --- 5. Invite-Only Onboarding Codes ---
+    match /invitations/{inviteId} {
+      allow get: if isSignedIn() && isValidId(inviteId);
+      allow list: if isSignedIn() && (isBootstrapAdmin() || resource.data.createdBy == request.auth.uid);
+      allow create: if isAdminRole() && isValidId(inviteId)
+        && incoming().createdBy == request.auth.uid
+        && incoming().keys().hasAll(['code', 'createdBy', 'targetRole', 'active', 'maxUses', 'usedCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['code', 'createdBy', 'targetRole', 'active', 'maxUses', 'usedCount', 'note', 'createdAt', 'updatedAt'])
+        && isValidInvitation(incoming());
+      allow update: if isSignedIn() && isValidId(inviteId)
+        && isValidInvitation(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdminRole() ||
+          (existing().active == true
+            && (!profileExists(request.auth.uid) || myProfile().status == 'PENDING')
+            && incoming().usedCount == existing().usedCount + 1
+            && incoming().usedCount <= existing().maxUses
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/member_profiles/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/member_profiles/$(request.auth.uid)).data.inviteCodeUsed == inviteId
+            && getAfter(/databases/$(database)/documents/member_profiles/$(request.auth.uid)).data.status == 'APPROVED')
+        );
+      allow delete: if isAdminRole() && isValidId(inviteId);
+    }
+
+    // --- 6. Hierarchical Sections & Nodes ---
+    match /sections/{nodeId} {
+      allow get: if isSignedIn() && isValidId(nodeId) && (
+        (isApprovedMember() && existing().visibility == 'PUBLIC' && existing().softDeleted == false) ||
+        existing().authorId == request.auth.uid ||
+        canManageSections()
+      );
+      allow list: if isSignedIn() && (
+        isBootstrapAdmin() ||
+        resource.data.authorId == request.auth.uid ||
+        (resource.data.visibility == 'PUBLIC' && resource.data.softDeleted == false)
+      );
+      allow create: if canManageSections() && isValidId(nodeId)
+        && incoming().authorId == request.auth.uid
+        && incoming().keys().hasAll(['parentId', 'title', 'nodeType', 'visibility', 'sortOrder', 'authorId', 'authorName', 'softDeleted', 'versionCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['parentId', 'title', 'content', 'referencesText', 'nodeType', 'visibility', 'sortOrder', 'authorId', 'authorName', 'softDeleted', 'deletedBy', 'attachmentLabels', 'versionCount', 'createdAt', 'updatedAt'])
+        && isValidSectionNode(incoming());
+      allow update: if isSignedIn() && isValidId(nodeId)
+        && isValidSectionNode(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (canManageSections() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'parentId', 'title', 'content', 'referencesText', 'nodeType', 'visibility',
+            'sortOrder', 'attachmentLabels', 'versionCount', 'updatedAt'
+          ])) ||
+          (canDeleteSections() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'softDeleted', 'deletedBy', 'visibility', 'updatedAt'
+          ])) ||
+          isAdminRole()
+        );
+      allow delete: if isAdminRole() && isValidId(nodeId);
+
+      match /revisions/{revId} {
+        allow get: if isSignedIn() && isValidId(nodeId) && isValidId(revId) && (
+          isAdminRole() ||
+          existing().authorId == request.auth.uid ||
+          existing().visibility == 'PUBLIC'
+        );
+        allow list: if isSignedIn() && (
+          isBootstrapAdmin() ||
+          resource.data.authorId == request.auth.uid ||
+          resource.data.visibility == 'PUBLIC'
+        );
+        allow create: if canManageSections() && isValidId(nodeId) && isValidId(revId)
+          && incoming().editorId == request.auth.uid
+          && incoming().parentDocId == nodeId
+          && incoming().keys().hasAll(['parentDocId', 'authorId', 'visibility', 'versionNumber', 'title', 'content', 'editorId', 'editorName', 'createdAt'])
+          && incoming().keys().hasOnly(['parentDocId', 'authorId', 'visibility', 'versionNumber', 'title', 'content', 'referencesText', 'editorId', 'editorName', 'summary', 'createdAt'])
+          && isValidRevision(incoming());
+        allow update, delete: if isAdminRole();
+      }
+    }
+
+    // --- 7. Research Papers & Evidence Notebooks ---
+    match /research_papers/{paperId} {
+      allow get: if isSignedIn() && isValidId(paperId) && (
+        existing().authorId == request.auth.uid ||
+        (isApprovedMember() && existing().status == 'PUBLISHED' && existing().visibility == 'PUBLIC' && existing().softDeleted == false) ||
+        (request.auth.uid in existing().sharedWithUids) ||
+        isReviewerRole()
+      );
+      allow list: if isSignedIn() && (
+        isBootstrapAdmin() ||
+        resource.data.authorId == request.auth.uid ||
+        (resource.data.status == 'PUBLISHED' && resource.data.visibility == 'PUBLIC' && resource.data.softDeleted == false) ||
+        (request.auth.uid in resource.data.sharedWithUids)
+      );
+      allow create: if isApprovedMember() && isValidId(paperId)
+        && incoming().authorId == request.auth.uid
+        && incoming().status in ['DRAFT', 'PENDING_REVIEW']
+        && incoming().keys().hasAll(['authorId', 'authorName', 'title', 'body', 'templateType', 'category', 'status', 'visibility', 'softDeleted', 'versionCount', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['authorId', 'authorName', 'title', 'abstractText', 'body', 'referencesText', 'templateType', 'category', 'status', 'reviewNote', 'reviewedBy', 'visibility', 'sharedWithUids', 'attachmentLabels', 'softDeleted', 'versionCount', 'createdAt', 'updatedAt'])
+        && isValidResearchPaper(incoming());
+      allow update: if isSignedIn() && isValidId(paperId)
+        && isValidResearchPaper(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdminRole() ||
+          // Reviewer decision action
+          (isReviewerRole() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewNote', 'reviewedBy', 'visibility', 'updatedAt'
+          ])) ||
+          // Author editing own paper (cannot self-publish directly)
+          (existing().authorId == request.auth.uid
+            && incoming().status in ['DRAFT', 'PENDING_REVIEW']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'abstractText', 'body', 'referencesText', 'templateType', 'category',
+              'status', 'visibility', 'sharedWithUids', 'attachmentLabels', 'softDeleted',
+              'versionCount', 'updatedAt'
+            ]))
+        );
+      allow delete: if isSignedIn() && isValidId(paperId) && (isAdminRole() || existing().authorId == request.auth.uid);
+
+      match /revisions/{revId} {
+        allow get: if isSignedIn() && isValidId(paperId) && isValidId(revId) && (
+          isReviewerRole() ||
+          existing().authorId == request.auth.uid ||
+          existing().visibility == 'PUBLIC'
+        );
+        allow list: if isSignedIn() && (
+          isBootstrapAdmin() ||
+          resource.data.authorId == request.auth.uid ||
+          resource.data.visibility == 'PUBLIC'
+        );
+        allow create: if isApprovedMember() && isValidId(paperId) && isValidId(revId)
+          && incoming().editorId == request.auth.uid
+          && incoming().parentDocId == paperId
+          && incoming().keys().hasAll(['parentDocId', 'authorId', 'visibility', 'versionNumber', 'title', 'content', 'editorId', 'editorName', 'createdAt'])
+          && incoming().keys().hasOnly(['parentDocId', 'authorId', 'visibility', 'versionNumber', 'title', 'content', 'referencesText', 'editorId', 'editorName', 'summary', 'createdAt'])
+          && isValidRevision(incoming());
+        allow update, delete: if isAdminRole();
+      }
+    }
+
+    // --- 8. Public Scientific Library ---
+    match /library_sources/{sourceId} {
+      allow get: if isSignedIn() && isValidId(sourceId) && (
+        (isApprovedMember() && existing().visibility == 'PUBLIC') ||
+        existing().addedBy == request.auth.uid ||
+        canManagePublicLibrary()
+      );
+      allow list: if isSignedIn() && (
+        isBootstrapAdmin() ||
+        resource.data.visibility == 'PUBLIC' ||
+        resource.data.addedBy == request.auth.uid
+      );
+      allow create: if canManagePublicLibrary() && isValidId(sourceId)
+        && incoming().addedBy == request.auth.uid
+        && incoming().keys().hasAll(['title', 'author', 'sourceType', 'category', 'addedBy', 'visibility', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['title', 'author', 'sourceType', 'category', 'volumeOrEdition', 'summary', 'fullTextExcerpt', 'publisher', 'year', 'addedBy', 'attachmentLabel', 'visibility', 'createdAt', 'updatedAt'])
+        && isValidLibrarySource(incoming());
+      allow update: if canManagePublicLibrary() && isValidId(sourceId)
+        && isValidLibrarySource(incoming())
+        && incoming().addedBy == existing().addedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'author', 'sourceType', 'category', 'volumeOrEdition', 'summary', 'fullTextExcerpt', 'publisher', 'year', 'attachmentLabel', 'visibility', 'updatedAt']);
+      allow delete: if isAdminRole() && isValidId(sourceId);
+    }
+
+    // --- 9. Notifications Center ---
+    match /notifications/{notifId} {
+      allow get: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdminRole());
+      allow list: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(notifId)
+        && (isAdminRole() || isReviewerRole() || incoming().recipientUid == request.auth.uid)
+        && incoming().keys().hasAll(['recipientUid', 'title', 'body', 'notifType', 'readFlag', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['recipientUid', 'title', 'body', 'notifType', 'readFlag', 'targetType', 'targetId', 'createdAt', 'updatedAt'])
+        && isValidNotification(incoming());
+      allow update: if isSignedIn() && isValidId(notifId)
+        && isValidNotification(incoming())
+        && existing().recipientUid == request.auth.uid
+        && incoming().recipientUid == existing().recipientUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['readFlag', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(notifId) && (existing().recipientUid == request.auth.uid || isAdminRole());
+    }
+
+    // --- 10. Audit Logs ---
+    match /audit_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (isAdminRole() || existing().actorId == request.auth.uid);
+      allow list: if isSignedIn() && (isBootstrapAdmin() || resource.data.actorId == request.auth.uid);
+      allow create: if isApprovedMember() && isValidId(logId)
+        && incoming().actorId == request.auth.uid
+        && incoming().keys().hasAll(['actorId', 'actorName', 'actionType', 'targetType', 'summary', 'createdAt'])
+        && incoming().keys().hasOnly(['actorId', 'actorName', 'actionType', 'targetType', 'targetId', 'summary', 'createdAt'])
+        && isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // --- 11. Global Platform Settings ---
+    match /platform_settings/{settingId} {
+      allow get: if isSignedIn() && isValidId(settingId);
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isAdminRole() && isValidId(settingId)
+        && incoming().updatedBy == request.auth.uid
+        && incoming().keys().hasAll(['recycleBinDays', 'defaultQuotaMb', 'aiEnabled', 'inviteRequired', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['recycleBinDays', 'defaultQuotaMb', 'aiEnabled', 'aiInstructions', 'inviteRequired', 'lastBackupLabel', 'updatedBy', 'updatedAt'])
+        && isValidPlatformSettings(incoming());
+      allow delete: if false;
+    }
+  }
+}
