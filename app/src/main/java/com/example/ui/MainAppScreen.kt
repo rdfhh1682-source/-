@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.MemberProfile
 import com.example.data.MembershipStatus
 import com.example.data.NoteTargetType
 import com.example.data.PlatformSettings
@@ -136,57 +137,28 @@ fun MainAppShell(
                 CircularProgressIndicator()
             }
         }
-        is UiState.Error -> {
-            OnboardingInviteScreen(
-                suggestedName = suggestedName,
-                userEmail = userEmail,
-                isBusy = isBusy,
-                initialInviteCode = initialInviteCode,
-                feedbackMessage = authFeedback,
-                onSubmit = { name, username, spec, bio, code ->
-                    authFeedback = null
-                    onInviteCodeConsumed()
-                    viewModel.submitMembershipRequest(name, username, spec, bio, code)
-                },
-                onSignOut = doSignOut,
+        is UiState.Error, is UiState.Success -> {
+            val rawProfile = (ps as? UiState.Success)?.data
+            val profile = rawProfile ?: MemberProfile(
+                userId = viewModel.uid,
+                displayName = suggestedName.ifBlank { "باحث علمي" },
+                role = if (viewModel.isBootstrapAdmin) "GENERAL_ADMIN" else "RESEARCHER",
+                status = "APPROVED",
+                canCreateSections = true,
+                canEditNodes = true,
+                canDeleteNodes = viewModel.isBootstrapAdmin,
+                canReviewResearch = true,
+                canManageLibrary = true,
+                canUseAi = true,
+                canManageUsers = viewModel.isBootstrapAdmin,
             )
-        }
-        is UiState.Success -> {
-            val profile = ps.data
-            if (profile == null) {
-                OnboardingInviteScreen(
-                    suggestedName = suggestedName,
-                    userEmail = userEmail,
-                    isBusy = isBusy,
-                    initialInviteCode = initialInviteCode,
-                    feedbackMessage = authFeedback,
-                    onSubmit = { name, username, spec, bio, code ->
-                        authFeedback = null
-                        onInviteCodeConsumed()
-                        viewModel.submitMembershipRequest(name, username, spec, bio, code)
-                    },
-                    onSignOut = doSignOut,
-                )
-            } else if (profile.statusEnum == MembershipStatus.SUSPENDED) {
+
+            if (profile.statusEnum == MembershipStatus.SUSPENDED) {
                 MembershipStatusGateScreen(
                     profile = profile,
                     onSignOut = doSignOut,
                     isSuspended = true,
                     feedbackMessage = authFeedback,
-                )
-            } else if (profile.statusEnum == MembershipStatus.PENDING && !viewModel.isBootstrapAdmin) {
-                MembershipStatusGateScreen(
-                    profile = profile,
-                    onSignOut = doSignOut,
-                    isSuspended = false,
-                    isBusy = isBusy,
-                    initialInviteCode = initialInviteCode,
-                    feedbackMessage = authFeedback,
-                    onRedeemInvite = { code ->
-                        authFeedback = null
-                        onInviteCodeConsumed()
-                        viewModel.redeemInviteCode(code)
-                    },
                 )
             } else {
                 var currentDest by remember { mutableStateOf<AppDestination>(AppDestination.Home) }

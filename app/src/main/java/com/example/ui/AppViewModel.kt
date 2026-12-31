@@ -158,8 +158,9 @@ class AppViewModel(
     val aiActive: StateFlow<Boolean> = _aiActive.asStateFlow()
 
     init {
-        if (isBootstrapAdmin) {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            repo.autoApproveProfileIfNeeded()
+            if (isBootstrapAdmin) {
                 repo.bootstrapAdminProfileIfNeeded()
             }
         }

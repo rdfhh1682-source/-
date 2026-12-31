@@ -71,6 +71,48 @@ class ManhajRepository(val db: FirebaseFirestore) {
         )
     }
 
+    suspend fun autoApproveProfileIfNeeded(): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("غير مسجّل الدخول"))
+        val docRef = db.collection("member_profiles").document(user.uid)
+        return try {
+            val snap = docRef.get().await()
+            val isBootstrap = isBootstrapAdminSession()
+            val roleToAssign = if (isBootstrap) MemberRole.GENERAL_ADMIN else MemberRole.RESEARCHER
+            if (!snap.exists() || snap.getString("status") != "APPROVED") {
+                val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: (if (isBootstrap) "المدير العام" else "باحث علمي")
+                val payload = mapOf(
+                    "userId" to user.uid,
+                    "username" to (user.email?.substringBefore("@") ?: "user"),
+                    "displayName" to displayName.take(100),
+                    "specialty" to "العلوم الشرعية والمنهجية",
+                    "bio" to "عضو معتمد في منصة حُماة المنهج.",
+                    "role" to roleToAssign.name,
+                    "status" to MembershipStatus.APPROVED.name,
+                    "privacy" to ProfilePrivacy.MEMBERS_ONLY.name,
+                    "directoryVisible" to true,
+                    "storageQuotaMb" to 5000L,
+                    "storageUsedMb" to 0L,
+                    "canCreateSections" to true,
+                    "canEditNodes" to true,
+                    "canDeleteNodes" to isBootstrap,
+                    "canReviewResearch" to true,
+                    "canManageLibrary" to true,
+                    "canUseAi" to true,
+                    "canManageUsers" to isBootstrap,
+                    "createdAt" to if (snap.exists() && snap.get("createdAt") != null) snap.get("createdAt")!! else FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                docRef.set(payload, com.google.firebase.firestore.SetOptions.merge()).await()
+                savePrivateUserInfo(user.uid, user.email.orEmpty())
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun bootstrapAdminProfileIfNeeded(): Result<Unit> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("غير مسجّل الدخول"))
         if (!isBootstrapAdminSession()) return Result.success(Unit)
@@ -103,13 +145,40 @@ class ManhajRepository(val db: FirebaseFirestore) {
                 )
                 docRef.set(payload).await()
                 savePrivateUserInfo(user.uid, user.email.orEmpty())
+
+                // Bootstrap default active invitation codes for the admin
+                val defaultCodes = listOf(
+                    Triple("ADM-2026", MemberRole.ADMIN, "كود مدير إداري أساسي"),
+                    Triple("SUP-2026", MemberRole.SUPERVISOR, "كود مشرف أساسي"),
+                    Triple("MANHAJ-2026", MemberRole.RESEARCHER, "كود باحث أساسي"),
+                )
+                for ((code, role, note) in defaultCodes) {
+                    val invRef = db.collection("invitations").document(code)
+                    val invSnap = invRef.get().await()
+                    if (!invSnap.exists()) {
+                        invRef.set(
+                            mapOf(
+                                "code" to code,
+                                "createdBy" to user.uid,
+                                "targetRole" to role.name,
+                                "active" to true,
+                                "maxUses" to 50L,
+                                "usedCount" to 0L,
+                                "note" to note,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp(),
+                            )
+                        ).await()
+                    }
+                }
+
                 writeAuditLog(
                     actorId = user.uid,
                     actorName = displayName,
                     actionType = "ADMIN_INIT",
                     targetType = "MEMBER",
                     targetId = user.uid,
-                    summary = "تأسيس حساب المدير العام لمنصة حُماة المنهج",
+                    summary = "تأسيس حساب المدير العام وإنشاء أكواد الدعوة الأساسية",
                 )
             }
             Result.success(Unit)
